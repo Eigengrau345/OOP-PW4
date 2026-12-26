@@ -1,0 +1,236 @@
+import asyncio
+import logging
+from datetime import datetime
+import aiohttp
+from aiogram import Bot, Dispatcher
+from aiogram.filters import Command, CommandStart
+from aiogram.types import Message
+
+# --- Конфигурация ---
+Token = "9160703036:AAEm6LEz-NndMUPngmjD9Lmr0aIsPIDyGPg"
+Cur_Rates_url = "https://open.er-api.com/v6/latest"
+Historical_Rates_url = "https://api.frankfurter.app"
+
+bot = Bot(token=Token)
+dp = Dispatcher()
+
+# Одна сессия на всё время 
+cl_session: aiohttp.ClientSession = None
+
+
+# --- Функции ---
+async def api_get(url: str, params: dict = None):    
+    global cl_session
+    if cl_session is None or cl_session.closed:
+        cl_session = aiohttp.ClientSession() # + сессия
+    try:
+        async with cl_session.get(
+            url, params=params, timeout=aiohttp.ClientTimeout(total=15)
+        ) as resp:
+            resp.raise_for_status() #проверка на ошибку
+            return await resp.json()
+    except (aiohttp.ClientError, asyncio.TimeoutError) as e: # обработка ошибок
+        logging.error(f"Не удалось получить {url}: {e}")
+        return None
+
+
+async def fetch_current_rates(base: str) :    
+    data = await api_get(f"{Cur_Rates_url}/{base.upper()}") # upper делает буквы заглавными(требует апи)
+    if not isinstance(data, dict) or data.get("result") != "success": # обработка ошибок
+        return None
+    return data
+
+
+async def fetch_historical_rate(date_str: str, base: str, target: str):    
+    data = await api_get(
+        f"{Historical_Rates_url}/{date_str}",
+        params={"from": base.upper(), "to": target.upper()},
+    )
+    if not isinstance(data, dict): # обработка ошибок
+        return None
+    rate = data.get("rates", {}).get(target.upper())
+    if rate is None:
+        return None
+    return float(rate)
+
+
+# --- обработка текста ---
+def parse_amount(text: str):
+    try:
+        value = float(text)
+    except ValueError: # обработка ошибок
+        return None
+    if value <= 0:
+        return None
+    return value 
+
+
+def parse_date(text: str):
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError: # обработка ошибок
+        return None
+    return text
+
+
+# --- Команды ---
+@dp.message(CommandStart())
+async def cmd_start(message: Message):
+    await message.answer(
+        "Привет! Я бот с курсами валют.\n\n"
+        "📌 <b>Текущие курсы:</b>\n"
+        "/rate USD — курс валюты к рублю\n"
+        "/convert 100 USD to EUR — перевод между валютами\n"
+        "/list — список доступных валют\n\n"
+        "🕰 <b>История:</b>\n"
+        "/history 2024-01-15 USD EUR — курс на дату\n\n"
+        "Коды валют: USD, EUR, RUB, GBP, CNY и другие.",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("rate"))
+async def cmd_rate(message: Message):
+    args = message.text.split(maxsplit=1)
+    if len(args) < 2:
+        await message.answer("Укажите код валюты. Пример: `/rate USD`")
+        return
+
+    currency = args[1].strip().upper()
+    if currency == "RUB":
+        await message.answer("Курс рубля к рублю всегда равен 1")
+        return
+
+    data = await fetch_current_rates(currency)
+    if data is None:
+        await message.answer("😔 Не удалось получить курс. Попробуйте позже.")
+        return
+
+    rate_to_rub = data.get("rates", {}).get("RUB")
+    if rate_to_rub is None:
+        await message.answer(f"❌ Валюта `{currency}` не найдена.")
+        return
+
+    await message.answer(
+        f"💱 <b>1 {currency} = {rate_to_rub:.2f} RUB</b>\n"
+        f"🕒 Обновлено: {data.get('time_last_update_utc', 'неизвестно')}\n"
+        f"<i>Источник: open.er-api.com</i>",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("convert"))
+async def cmd_convert(message: Message):
+    parts = message.text.split()
+    if len(parts) < 4:
+        await message.answer(
+            "Формат: `/convert 100 USD to EUR`\n"
+            "Или без «to»: `/convert 100 USD EUR`"
+        )
+        return
+
+    amount = parse_amount(parts[1])
+    if amount is None:
+        await message.answer("Сумма должна быть положительным числом.")
+        return
+
+    from_currency = parts[2].upper()
+    if len(parts) >= 5 and parts[3].lower() == "to":
+        to_currency = parts[4].upper()
+    else:
+        to_currency = parts[3].upper()
+
+    if from_currency == to_currency:
+        await message.answer(f"{amount:g} {from_currency} = {amount:g} {to_currency}")
+        return
+
+    data = await fetch_current_rates(from_currency)
+    if data is None:
+        await message.answer("😔 Не удалось получить курс. Попробуйте позже.")
+        return
+
+    rate = data.get("rates", {}).get(to_currency)
+    if rate is None:
+        await message.answer(f"❌ Валюта `{to_currency}` не найдена.")
+        return
+
+    result = amount * rate
+    await message.answer(
+        f"💱 <b>{amount:g} {from_currency} = {result:.2f} {to_currency}</b>\n"
+        f"Курс: 1 {from_currency} = {rate:.4f} {to_currency}\n"
+        f"🕒 Обновлено: {data.get('time_last_update_utc', 'неизвестно')}\n"
+        f"<i>Источник: open.er-api.com</i>",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("history"))
+async def cmd_history(message: Message):
+    parts = message.text.split()
+    if len(parts) < 4:
+        await message.answer(
+            "Формат: `/history 2024-01-15 USD EUR`\n"
+            "Дата в формате ГГГГ-ММ-ДД, затем исходная и целевая валюта."
+        )
+        return
+
+    date_str = parse_date(parts[1])
+    if date_str is None:
+        await message.answer("❌ Неверный формат даты. Используйте ГГГГ-ММ-ДД.")
+        return
+
+    from_currency = parts[2].upper()
+    to_currency = parts[3].upper()
+
+    if from_currency == to_currency:
+        await message.answer(f"Курс {from_currency} к {to_currency} всегда равен 1.")
+        return
+
+    rate = await fetch_historical_rate(date_str, from_currency, to_currency)
+    if rate is None:
+        await message.answer(
+            "😔 Не удалось получить исторический курс.\n"
+            "Возможные причины: дата слишком ранняя, валюта не поддерживается, "
+            "или API временно недоступен."
+        )
+        return
+
+    await message.answer(
+        f"🕰 <b>Исторический курс на {date_str}</b>\n"
+        f"1 {from_currency} = {rate:.4f} {to_currency}\n"
+        f"<i>Источник: Frankfurter API (данные центральных банков)</i>",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("list"))
+async def cmd_list(message: Message):
+    data = await fetch_current_rates("USD")
+    if data is None:
+        await message.answer("😔 Не удалось получить список валют.")
+        return
+
+    currencies = sorted(data.get("rates", {}).keys())
+    if not currencies:
+        await message.answer("Список валют пуст.")
+        return
+
+    await message.answer(
+        "💱 <b>Доступные валюты:</b>\n" + ", ".join(currencies),
+        parse_mode="HTML",
+    )
+
+
+# --- Запуск ---
+async def main():
+    logging.basicConfig(level=logging.INFO)
+    try:
+        await dp.start_polling(bot)
+    finally: 
+        if cl_session is not None and not cl_session.closed:
+            await cl_session.close()
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
