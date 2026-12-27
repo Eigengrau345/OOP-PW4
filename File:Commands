@@ -1,0 +1,180 @@
+from aiogram import Bot, Dispatcher
+from aiogram.filters import Command, CommandStart
+from aiogram.types import Message
+import logging
+
+
+from InputParse import InputParse
+from Session import Session
+
+class Commands():
+    def __init__(self, token: str, session: Session, inppar: InputParse):
+        self.bot = Bot(token=token)
+        self.dp = Dispatcher()
+        self.session = session
+        self.inppar = inppar
+        self.register()
+
+        
+    def register(self):
+        self.dp.message.register(self.command_start, CommandStart())
+        self.dp.message.register(self.command_rate, Command("rate"))
+        self.dp.message.register(self.command_convert, Command("convert"))
+        self.dp.message.register(self.command_history, Command("history"))
+        self.dp.message.register(self.command_list, Command("list"))
+        self.dp.message.register(self.command_fallback)
+
+    async def command_fallback(self, message: Message):
+        logging.info("Необработанное сообщение: %r", message.text)
+        await message.answer(
+            "Не понимаю это сообщение. Напишите /start, чтобы увидеть список команд."
+        )
+    #@self.dp.message(CommandStart())
+    async def command_start(self, message: Message):
+        await message.answer(
+            "Привет! Я бот с курсами валют.\n\n"
+            "📌 <b>Текущие курсы:</b>\n"
+            "/rate USD — курс валюты к рублю\n"
+            "/convert 100 USD to EUR — перевод между валютами\n"
+            "/list — список доступных валют\n\n"
+            "🕰 <b>История:</b>\n"
+            "/history 2024-01-15 USD EUR — курс на дату\n\n"
+            "Коды валют: USD, EUR, RUB, GBP, CNY и другие.",
+            parse_mode="HTML",
+        )
+
+
+    #@dp.message(Command("rate"))
+    async def command_rate(self, message: Message):
+        args = message.text.split(maxsplit=1)
+        if len(args) < 2:
+            await message.answer("Укажите код валюты. Пример: `/rate USD`")
+            return
+
+        currency = args[1].strip().upper()
+        if currency == "RUB":
+            await message.answer("Курс рубля к рублю всегда равен 1")
+            return
+
+        data = await self.session.current_rates(currency)
+        if data is None:
+            await message.answer("😔 Не удалось получить курс. Попробуйте позже.")
+            return
+
+        rate_to_rub = data.get("rates", {}).get("RUB")
+        if rate_to_rub is None:
+            await message.answer(f"❌ Валюта `{currency}` не найдена.")
+            return
+
+        await message.answer(
+            f"💱 <b>1 {currency} = {rate_to_rub:.2f} RUB</b>\n"
+            f"🕒 Обновлено: {data.get('time_last_update_utc', 'неизвестно')}\n"
+            f"<i>Источник: open.er-api.com</i>",
+            parse_mode="HTML",
+        )
+
+
+    #@dp.message(Command("convert"))
+    async def command_convert(self, message: Message):
+        parts = message.text.split()
+        if len(parts) < 4:
+            await message.answer(
+                "Формат: `/convert 100 USD to EUR`\n"
+                "Или без «to»: `/convert 100 USD EUR`"
+            )
+            return
+
+        amount = self.inppar.parse_amount(parts[1])
+        if amount is None:
+            await message.answer("Сумма должна быть положительным числом.")
+            return
+
+        from_currency = parts[2].upper()
+        if len(parts) >= 5 and parts[3].lower() == "to":
+            to_currency = parts[4].upper()
+        else:
+            to_currency = parts[3].upper()
+
+        if from_currency == to_currency:
+            await message.answer(f"{amount:g} {from_currency} = {amount:g} {to_currency}")
+            return
+
+        data = await self.session.current_rates(from_currency)
+        if data is None:
+            await message.answer("😔 Не удалось получить курс. Попробуйте позже.")
+            return
+
+        rate = data.get("rates", {}).get(to_currency)
+        if rate is None:
+            await message.answer(f"❌ Валюта `{to_currency}` не найдена.")
+            return
+
+        result = amount * rate
+        await message.answer(
+            f"💱 <b>{amount:g} {from_currency} = {result:.2f} {to_currency}</b>\n"
+            f"Курс: 1 {from_currency} = {rate:.4f} {to_currency}\n"
+            f"🕒 Обновлено: {data.get('time_last_update_utc', 'неизвестно')}\n"
+            f"<i>Источник: open.er-api.com</i>",
+            parse_mode="HTML",
+        )
+
+
+    #@dp.message(Command("history"))
+    async def command_history(self, message: Message):
+        parts = message.text.split()
+        if len(parts) < 4:
+            await message.answer(
+                "Формат: `/history 2024-01-15 USD EUR`\n"
+                "Дата в формате ГГГГ-ММ-ДД, затем исходная и целевая валюта."
+            )
+            return
+
+        date_str = self.inppar.parse_date(parts[1])
+        if date_str is None:
+            await message.answer("❌ Неверный формат даты. Используйте ГГГГ-ММ-ДД.")
+            return
+
+        from_currency = parts[2].upper()
+        to_currency = parts[3].upper()
+
+        if from_currency == to_currency:
+            await message.answer(f"Курс {from_currency} к {to_currency} всегда равен 1.")
+            return
+
+        rate = await self.session.historical_rate(date_str, from_currency, to_currency)
+        if rate is None:
+            await message.answer(
+                "😔 Не удалось получить исторический курс.\n"
+                "Возможные причины: дата слишком ранняя, валюта не поддерживается, "
+                "или API временно недоступен."
+            )
+            return
+
+        await message.answer(
+            f"🕰 <b>Исторический курс на {date_str}</b>\n"
+            f"1 {from_currency} = {rate:.4f} {to_currency}\n"
+            f"<i>Источник: Frankfurter API (данные центральных банков)</i>",
+            parse_mode="HTML",
+        )
+
+
+    #@dp.message(Command("list"))
+    async def command_list(self, message: Message):
+        data = await self.session.current_rates("USD")
+        if data is None:
+            await message.answer("😔 Не удалось получить список валют.")
+            return
+
+        currencies = sorted(data.get("rates", {}).keys())
+        if not currencies:
+            await message.answer("Список валют пуст.")
+            return
+
+        await message.answer(
+            "💱 <b>Доступные валюты:</b>\n" + ", ".join(currencies),
+            parse_mode="HTML",
+        )
+
+
+
+
