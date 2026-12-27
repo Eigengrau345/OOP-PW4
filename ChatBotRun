@@ -1,0 +1,28 @@
+from Commands import Commands
+from Session import Session
+from InputParse import InputParse
+
+import asyncio
+import logging
+
+Token = ""
+Cur_Rates_url = "https://open.er-api.com/v6/latest"
+Historical_Rates_url = "https://api.frankfurter.app"
+
+class Run():
+    async def main(self):
+        logging.basicConfig(level=logging.INFO)
+        logging.basicConfig(level=logging.DEBUG)
+        session = Session(Cur_Rates_url, Historical_Rates_url)
+        inppar = InputParse()
+        commands = Commands(Token, session, inppar)
+        try:
+            await commands.dp.start_polling(commands.bot)
+        finally: 
+            if session.cl_session is not None and not session.cl_session.closed:
+                await session.cl_session.close()
+            await session.bot.session.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(Run().main())
