@@ -7,7 +7,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import Message
 
 # --- Конфигурация ---
-Token = "9160703036:AAEm6LEz-NndMUPngmjD9Lmr0aIsPIDyGPg"
+Token = ""
 Cur_Rates_url = "https://open.er-api.com/v6/latest"
 Historical_Rates_url = "https://api.frankfurter.app"
 
