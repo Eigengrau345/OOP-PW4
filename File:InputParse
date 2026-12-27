@@ -1,0 +1,22 @@
+from datetime import datetime
+
+class InputParse():
+    def parse_amount(text: str):
+        try:
+            value = float(text)
+        except ValueError: # обработка ошибок
+            return None
+        if value <= 0:
+            return None
+        return value 
+
+    def parse_date(text: str):
+        try:
+            datetime.strptime(text, "%Y-%m-%d")
+        except ValueError: # обработка ошибок
+            return None
+        return text
+
+
+
+
