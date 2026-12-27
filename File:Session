@@ -1,0 +1,42 @@
+import aiohttp
+import asyncio
+import logging
+
+class Session():
+    def __init__(self, current_url: str, historical_url: str, timeout: int = 15):
+        self.current_url = current_url
+        self.historical_url = historical_url
+        self.timeout = timeout
+        self.cl_session: aiohttp.ClientSession = None
+
+    async def api_get(self, url: str, params: dict = None):         
+        if self.cl_session is None or self.cl_session.closed:
+            self.cl_session = aiohttp.ClientSession() # + сессия
+        try:
+            async with self.cl_session.get(
+                url, params=params, timeout=aiohttp.ClientTimeout(total=15)
+            ) as resp:
+                resp.raise_for_status() #проверка на ошибку
+                return await resp.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e: # обработка ошибок
+            logging.error(f"Не удалось получить {url}: {e}")
+            return None
+
+    async def current_rates(self, base: str) :    
+        data = await self.api_get(f"{self.current_url}/{base.upper()}") # upper делает буквы заглавными(требует апи)
+        if not isinstance(data, dict) or data.get("result") != "success": # обработка ошибок
+            return None
+        return data
+
+    async def historical_rate(self, date_str: str, base: str, target: str):    
+        data = await self.api_get(
+            f"{self.historical_url}/{date_str}",
+            params={"from": base.upper(), "to": target.upper()},
+        )
+        if not isinstance(data, dict): # обработка ошибок
+            return None
+        rate = data.get("rates", {}).get(target.upper())
+        if rate is None:
+            return None
+        return float(rate)
+
